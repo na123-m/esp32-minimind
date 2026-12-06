@@ -9,7 +9,10 @@ the MiniMind firmware.
 
 ### Usage
 
-Auto-detect the port (recommended):
+Easiest: double-click **run.bat**. It handles the working directory and the
+execution policy for you.
+
+Or from PowerShell, auto-detect the port (recommended):
 
 ```powershell
 .\serial-chat.ps1
