@@ -1,4 +1,4 @@
-# serial-chat.ps1 -- minimind serial chat, SAFE UTF-8 streaming
+﻿# serial-chat.ps1 -- minimind serial chat, SAFE UTF-8 streaming
 # Fixes multibyte split issue by using a persistent Decoder
 # Usage: powershell -ExecutionPolicy Bypass -File serial-chat.ps1
 #        powershell -ExecutionPolicy Bypass -File serial-chat.ps1 -Port COM7
