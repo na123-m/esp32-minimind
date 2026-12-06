@@ -14,8 +14,11 @@
 #include "mm_backend.h"
 #include <string.h>
 
-#if defined(ARDUINO_ARCH_ESP32)
-#  include <Arduino.h>
+// 判断是否为 ESP32 目标。
+// 注意：arduino-cli 编译 .c 文件时不一定定义 ARDUINO_ARCH_ESP32
+// （那个宏通常在 .ino 的 Arduino 预包含里）。ESP_PLATFORM 是 ESP-IDF 的宏，
+// 在纯 .c 文件里也存在，因此两者取或，避免误判为 PC 模式。
+#if defined(ESP_PLATFORM) || defined(ARDUINO_ARCH_ESP32) || defined(ESP32)
 #  include "freertos/FreeRTOS.h"
 #  include "freertos/task.h"
 #  define MMPF_USE_RTOS 1

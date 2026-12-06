@@ -51,6 +51,7 @@ typedef struct {
 
 static int g_group_size = 128;      // 从 meta 读取
 static int g_scales_bpe  = 2;       // 2=fp16, 1=fp8
+static uint64_t g_sc_bytes = 0;     // 实际 scales 数据字节数 (parse_header 累加得出)
 
 static mm_file  *g_wf = NULL, *g_sf = NULL;
 static const uint8_t *g_wm = NULL, *g_sm = NULL;   // mmap 指针 (NULL=未映射)
@@ -140,6 +141,7 @@ static int parse_header(const char *wpath, const char *spath) {
             sc_pos += (uint64_t)g_tensors[i].shape[0] * ng * (uint64_t)g_scales_bpe;
         }
     }
+    g_sc_bytes = sc_pos;
     mmb_log("[init] parsed %d tensors, scales bytes=%u\n", g_nt, (unsigned)sc_pos);
     mmb_free(buf);
 
@@ -447,7 +449,13 @@ static size_t g_sc_f32_n = 0;
 
 static int build_scales_f32(void) {
     if (g_sc_f32) return 1;
-    size_t n_u16 = mmb_size(g_sf) / 2;         // fp16 个数
+    // 关键: 用 parse_header 累加出的「实际 scales 字节数」, 不能用分区大小。
+    // 分区按 4KB 扇区对齐并留有大量余量; 用分区大小会把尾部 0xFF 也当 fp16
+    // 转换, 既浪费 PSRAM, 又让后续缓存装不下 (v35 实测症状:
+    //   scales f32 占到 3584KB 而非 1576KB, embed 缓存分配失败, 速度反降)。
+    size_t sc_actual = (size_t)g_sc_bytes;     // parse_header 中算出的值
+    if (sc_actual == 0 || sc_actual > mmb_size(g_sf)) sc_actual = mmb_size(g_sf);
+    size_t n_u16 = sc_actual / 2;              // fp16 个数
     size_t bytes = n_u16 * sizeof(float);
     g_sc_f32 = (float *)mmb_alloc(bytes);
     if (!g_sc_f32) { mmb_log("[E] scales f32 alloc failed (%u KB)\n", (unsigned)(bytes/1024)); return 0; }

@@ -125,7 +125,7 @@ static mm_tok *g_tok = NULL;
 #define BOOT_BTN_PIN 0
 
 // 固件版本号 (每次改代码都要更新, 便于确认烧的是哪版)
-#define MM_FW_VERSION  "v34-2026-12-06"
+#define MM_FW_VERSION  "v35-2026-12-06"
 
 // ---- 采样配置 ----
 // 贪心 (temp=0) 在 26M 模型上容易卡进短语循环且出不来; 实测 0.7 明显更好。
