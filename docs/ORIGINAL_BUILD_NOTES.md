@@ -45,6 +45,9 @@ set ET=%LOCALAPPDATA%\Arduino15\packages\esp32\tools\esptool_py\5.3.0-cn\esptool
 ```
 
 > `merged.bin` 是 bootloader + 分区表 + 应用三合一，从 0x0 开始烧最省事。
+>
+> ⚠️ 本文档记录的是早期状态。v34 起 `tokpack` 偏移改为 `0xFD0000`，
+> 请以仓库当前 `partitions.csv` 为准。
 
 **③ 看输出**
 用任意串口工具连目标串口（设备管理器 → 端口 里查编号），115200 波特率。

@@ -38,8 +38,8 @@ MiniMind2-Small（26M 参数）的 ESP32-S3 移植实现。纯 C 推理内核，
 |------|------|------|------|
 | factory | app | 0x10000 | 1.5 MB |
 | weights | data 0x40 | 0x190000 | 12.5 MB |
-| scales | data 0x40 | 0xE10000 | 0.9 MB |
-| tokpack | data 0x40 | 0xEF0000 | 128 KB |
+| scales | data 0x40 | 0xE10000 | 1.75 MB |
+| tokpack | data 0x40 | 0xFD0000 | 128 KB |
 
 修改分区布局需同步修改烧录偏移量。
 
@@ -77,7 +77,7 @@ arduino-cli compile --fqbn esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,Partition
 ```cmd
 esptool --chip esp32s3 --port COMx --baud 921600 write_flash 0x190000 minimind2_small_q4.bin
 esptool --chip esp32s3 --port COMx --baud 921600 write_flash 0xE10000 minimind2_small_q4_scales.bin
-esptool --chip esp32s3 --port COMx --baud 921600 write_flash 0xEF0000 tok_pack.bin
+esptool --chip esp32s3 --port COMx --baud 921600 write_flash 0xFD0000 tok_pack.bin
 ```
 
 固件烧 `build/minimind_esp32.ino.merged.bin` 到 0x0（已合并 bootloader、分区表、应用）。

@@ -207,7 +207,14 @@ static float fp8_e4m3_to_f32(uint8_t b) {
 // ---------------- 读 int4 行并反量化 ----------------
 // 返回 MM_OK; out 长度 = 原宽度 N
 // 复用缓冲: 避免每次 mmb_alloc/free (原实现每 token 调用上万次堆分配!)
-static uint8_t  g_row_bytes[MM_HIDDEN * 2];        // 最大行打包字节数 (512/2=256, 留余量)
+// 单行字节缓冲。容量必须覆盖所有 dtype 的最长行：
+//   int4  打包: N/2  <= 1408/2 = 704
+//   int8  不打包: N   <= 1408
+//   fp16  不打包: N*2 <= 2816   <- 最大
+// 历史 bug：这里原为 MM_HIDDEN*2 = 1024，导致 int8(1408) 与 fp16(2816)
+// 都会越界写，表现为输出里出现截断的坏字节（如 "机��式"）。
+#define MM_ROW_BYTES_MAX  (((MM_HIDDEN > MM_INTERMEDIATE ? MM_HIDDEN : MM_INTERMEDIATE)) * 2)
+static uint8_t  g_row_bytes[MM_ROW_BYTES_MAX];
 static uint8_t  g_sc_raw[MM_HIDDEN];              // scale 原始字节
 static uint32_t g_row_calls = 0;                  // 诊断计数
 

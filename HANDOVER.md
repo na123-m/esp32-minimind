@@ -122,7 +122,7 @@ esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=custom
 |------|------|
 | 权重 `minimind2_small_q4.bin` | `0x190000` |
 | scales `minimind2_small_q4_scales.bin` | `0xE10000` |
-| tokenizer `tok_pack.bin` | `0xEF0000` |
+| tokenizer `tok_pack.bin` | `0xFD0000` |
 | 固件 `build/minimind_esp32.ino.merged.bin` | `0x0` |
 
 偏移量由 `partitions.csv` 定义，改分区表必须同步改烧录地址，否则固件找不到权重。
