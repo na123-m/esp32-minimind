@@ -923,18 +923,20 @@ int mm_model_init(mm_ctx *ctx, const char *wpath, const char *spath) {
     }
     mmb_log("[init] cached %d tensors\n", g_cslot_used);
 
+    // 顺序很重要：先释放 batch 缓冲，再分配预读槽。
+    // 反过来的话 PSRAM 已被 cache hot tensors 占满，槽会 fallback 到
+    // 内部 RAM（仅 262KB），Core0 经内部 RAM 中转速度极慢，流水线失效。
+    if (g_wm && g_sm && g_batch_bytes) {
+        mmb_free(g_batch_bytes); g_batch_bytes = NULL;
+        if (g_batch_sc) { mmb_free(g_batch_sc); g_batch_sc = NULL; }
+        g_batch_cap = 0;
+        mmb_log("[init] released batch buffers before prefetch, +%dKB\n",
+                (BATCH_BUF_KB + BATCH_BUF_KB/8));
+    }
+
     mmb_log("[init] starting prefetch pipeline...\n");
     if (mmpf_init(&g_pf) == 0) {
         g_pf_ready = 1;
-        // 预读启用且走 mmap 时，批量缓冲不再被使用（数据直接从槽里取）。
-        // 释放它可回收 576KB PSRAM —— 否则 8MB 装不下预读槽。
-        if (g_wm && g_sm) {
-            if (g_batch_bytes) { mmb_free(g_batch_bytes); g_batch_bytes = NULL; }
-            if (g_batch_sc)    { mmb_free(g_batch_sc);    g_batch_sc    = NULL; }
-            g_batch_cap = 0;
-            mmb_log("[init] released batch buffers (prefetch active), +%dKB\n",
-                    (BATCH_BUF_KB + BATCH_BUF_KB/8));
-        }
     } else {
         mmb_log("[init] prefetch init failed, single-core mode\n");
     }
