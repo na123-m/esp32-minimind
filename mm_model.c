@@ -125,11 +125,16 @@ static int parse_header(const char *wpath, const char *spath) {
         g_tensors[i].offset  = rd_u64(buf + p); p += 8;
         g_tensors[i].nbytes  = rd_u64(buf + p); p += 8;
 
-        // scales 布局: 只有 2D int4 张量有 scale (fp16, M x ceil(N/128))
+        // scales 布局: 只有 2D int4(int8) 量化张量有 scale (fp16, M x ceil(N/gs))
+        // dts=3 是未量化的 fp16 权重，不带 scales
         g_tensors[i].sc_offset = sc_pos;
-        if (nd == 2 && g_tensors[i].dtype_size == 1) {
-            // 打包后 shape[1] = 原N/2  => 原N = shape[1]*2
-            uint32_t origN = g_tensors[i].shape[1] * 2;
+        if (nd == 2 && (g_tensors[i].dtype_size == 1 || g_tensors[i].dtype_size == 2)) {
+            // shape[1] 的语义按 dtype 而异：
+            //   dts=1 (int4)  shape[1] 是打包后宽度 = N/2  => 原 N = shape[1]*2
+            //   dts=2 (int8)  shape[1] 就是原 N（不打包）
+            uint32_t origN = (g_tensors[i].dtype_size == 1)
+                           ? g_tensors[i].shape[1] * 2
+                           : g_tensors[i].shape[1];
             uint32_t ng    = (origN + g_group_size - 1) / g_group_size;
             sc_pos += (uint64_t)g_tensors[i].shape[0] * ng * (uint64_t)g_scales_bpe;
         }
@@ -208,10 +213,62 @@ static uint32_t g_row_calls = 0;                  // 诊断计数
 
 uint32_t mm_dbg_getrow_calls(void) { return g_row_calls; }
 
+// 读未量化 fp16 权重的第 row 行（PC 对照用）
+static int get_row_f16(int t_idx, int row, float *out, int n_orig) {
+    if (t_idx < 0) return MM_ERR_TENSOR;
+    const mm_tensor *t = &g_tensors[t_idx];
+    if (t->ndim != 2) return MM_ERR_TENSOR;
+    int n = (int)t->shape[1];
+    if (n != n_orig) return MM_ERR_TENSOR;
+    if (t->nbytes != (uint64_t)t->shape[0] * n * 2) return MM_ERR_TENSOR;
+    if (n > (int)(sizeof(g_row_bytes) / 2)) return MM_ERR_TENSOR;
+
+    g_row_calls++;
+
+    uint64_t off = t->offset + (uint64_t)row * (uint64_t)n * 2;
+    if (mmb_read(g_wf, off, g_row_bytes, (size_t)n * 2) != (long)(n * 2))
+        return MM_ERR_PARSE;
+
+    const uint16_t *h = (const uint16_t *)g_row_bytes;
+    for (int i = 0; i < n; i++) out[i] = fp16_to_f32(h[i]);
+    return MM_OK;
+}
+
+// 读 int8 量化权重的第 row 行并反量化
+static int get_row_i8(int t_idx, int row, float *out, int n_orig) {
+    if (t_idx < 0) return MM_ERR_TENSOR;
+    const mm_tensor *t = &g_tensors[t_idx];
+    if (t->ndim != 2) return MM_ERR_TENSOR;
+    int n = (int)t->shape[1];
+    if (n != n_orig) return MM_ERR_TENSOR;
+
+    g_row_calls++;
+    uint64_t off = t->offset + (uint64_t)row * (uint64_t)n;
+    if (mmb_read(g_wf, off, g_row_bytes, (size_t)n) != (long)n) return MM_ERR_PARSE;
+
+    int gs = g_group_size, sb = g_scales_bpe;
+    int ng = (n_orig + gs - 1) / gs;
+    size_t sc_bytes = (size_t)ng * sb;
+    if (sc_bytes > sizeof(g_sc_raw)) return MM_ERR_TENSOR;
+    uint64_t sc_off = t->sc_offset + (uint64_t)row * ng * sb;
+    if (mmb_read(g_sf, sc_off, g_sc_raw, sc_bytes) != (long)sc_bytes) return MM_ERR_PARSE;
+
+    for (int i = 0; i < n; i++) {
+        int8_t v = (int8_t)g_row_bytes[i];
+        float sc = (sb == 2) ? fp16_to_f32(((const uint16_t *)g_sc_raw)[i / gs])
+                             : fp8_e4m3_to_f32(g_sc_raw[i / gs]);
+        out[i] = (float)v * sc;
+    }
+    return MM_OK;
+}
+
 static int get_row_int4(int t_idx, int row, float *out, int n_orig) {
     if (t_idx < 0) return MM_ERR_TENSOR;
     const mm_tensor *t = &g_tensors[t_idx];
     if (t->ndim != 2) return MM_ERR_TENSOR;
+    // fp16 / int8 权重走各自分支
+    if (t->dtype_size == 3) return get_row_f16(t_idx, row, out, n_orig);
+    if (t->dtype_size == 2) return get_row_i8(t_idx, row, out, n_orig);
     int n_packed = (int)t->shape[1];
     if (n_packed * 2 != n_orig) return MM_ERR_TENSOR;
     if (n_packed > (int)sizeof(g_row_bytes)) return MM_ERR_TENSOR;
@@ -442,6 +499,32 @@ static float    g_batch_row[MM_MAXDIM]; // 单行反量化结果 (内部 RAM)
 static uint32_t g_read_calls = 0;
 static uint64_t g_read_bytes = 0;
 
+// y[M] = W[M,N] @ x[N]  —— W 为未量化 fp16 权重（PC 对照用）
+// 仅 PC 后端会用到：ESP32 的 Flash 装不下 49MB 的 fp16 权重。
+static int matvec_f16(int t_idx, const float *x, float *y, int M, int N) {
+    if (t_idx < 0) return MM_ERR_TENSOR;
+    const mm_tensor *t = &g_tensors[t_idx];
+    if (t->ndim != 2) return MM_ERR_TENSOR;
+    int n = (int)t->shape[1];
+    if (n != N) return MM_ERR_TENSOR;
+    if (t->nbytes != (uint64_t)M * N * 2) return MM_ERR_TENSOR;
+
+    // 一次读一行（行长度最大 1408*2 = 2816 字节），反量化后与 x 点积
+    static uint16_t row[MM_MAXDIM];
+    if (N > MM_MAXDIM) return MM_ERR_TENSOR;
+
+    for (int r = 0; r < M; r++) {
+        uint64_t off = t->offset + (uint64_t)r * (uint64_t)N * 2;
+        if (mmb_read(g_wf, off, row, (size_t)N * 2) != (long)(N * 2))
+            return MM_ERR_PARSE;
+        float acc = 0.0f;
+        for (int c = 0; c < N; c++) acc += fp16_to_f32(row[c]) * x[c];
+        y[r] = acc;
+    }
+    g_row_calls += M;
+    return MM_OK;
+}
+
 static int matvec_int4(int t_idx, const float *x, float *y, int M, int N) {
     if (t_idx < 0) return MM_ERR_TENSOR;
     const mm_tensor *t = &g_tensors[t_idx];
@@ -597,6 +680,51 @@ static int matvec_int4(int t_idx, const float *x, float *y, int M, int N) {
         }
     }
     return MM_OK;
+}
+
+
+// y[M] = W[M,N] @ x[N]  —— W 为 int8 分组量化
+static int matvec_int8(int t_idx, const float *x, float *y, int M, int N) {
+    if (t_idx < 0) return MM_ERR_TENSOR;
+    const mm_tensor *t = &g_tensors[t_idx];
+    if (t->ndim != 2) return MM_ERR_TENSOR;
+    int n = (int)t->shape[1];
+    if (n != N) return MM_ERR_TENSOR;
+
+    int gs = g_group_size, sb = g_scales_bpe;
+    int ng = (N + gs - 1) / gs;
+    int sc_row = ng * sb;
+
+    for (int r = 0; r < M; r++) {
+        uint64_t off = t->offset + (uint64_t)r * (uint64_t)N;
+        if (mmb_read(g_wf, off, g_row_bytes, (size_t)N) != (long)N) return MM_ERR_PARSE;
+        uint64_t sc_off = t->sc_offset + (uint64_t)r * sc_row;
+        if (mmb_read(g_sf, sc_off, g_sc_raw, (size_t)sc_row) != (long)sc_row) return MM_ERR_PARSE;
+
+        float acc = 0.0f;
+        for (int g = 0; g < ng; g++) {
+            float sc = (sb == 2) ? fp16_to_f32(((const uint16_t *)g_sc_raw)[g])
+                                 : fp8_e4m3_to_f32(g_sc_raw[g]);
+            float part = 0.0f;
+            int lo = g * gs, hi = lo + gs;
+            if (hi > N) hi = N;
+            for (int i = lo; i < hi; i++)
+                part += (float)((int8_t)g_row_bytes[i]) * x[i];
+            acc += part * sc;
+        }
+        y[r] = acc;
+    }
+    g_row_calls += M;
+    return MM_OK;
+}
+
+// 统一入口：按张量的 dtype_size 分派到 int4 / fp16 实现
+static int matvec(int t_idx, const float *x, float *y, int M, int N) {
+    if (t_idx < 0) return MM_ERR_TENSOR;
+    int dts = g_tensors[t_idx].dtype_size;
+    if (dts == 3) return matvec_f16(t_idx, x, y, M, N);
+    if (dts == 2) return matvec_int8(t_idx, x, y, M, N);
+    return matvec_int4(t_idx, x, y, M, N);
 }
 
 static void build_rope_tables(void) {
@@ -766,10 +894,10 @@ int mm_forward(mm_ctx *ctx, int token, int pos) {
 
         if (shown) dbg("Lx.q_pre_placeholder", g_hn, 8);
         if (g_dbg) { char t[48]; snprintf(t, sizeof(t), "[fwd] L%d qkv...\n", l); mmb_log("%s", t); }
-        if (matvec_int4(ix->q[l], g_hn, g_q, MM_QDIM, MM_HIDDEN) != MM_OK) return MM_ERR_TENSOR;
+        if (matvec(ix->q[l], g_hn, g_q, MM_QDIM, MM_HIDDEN) != MM_OK) return MM_ERR_TENSOR;
         if (shown) { char t[32]; snprintf(t, sizeof(t), "L%d.q_pre", l); dbg(t, g_q, 8); }
-        if (matvec_int4(ix->k[l], g_hn, g_k, MM_KVDIM, MM_HIDDEN) != MM_OK) return MM_ERR_TENSOR;
-        if (matvec_int4(ix->v[l], g_hn, g_v, MM_KVDIM, MM_HIDDEN) != MM_OK) return MM_ERR_TENSOR;
+        if (matvec(ix->k[l], g_hn, g_k, MM_KVDIM, MM_HIDDEN) != MM_OK) return MM_ERR_TENSOR;
+        if (matvec(ix->v[l], g_hn, g_v, MM_KVDIM, MM_HIDDEN) != MM_OK) return MM_ERR_TENSOR;
 
         // RoPE (无 per-head q/k norm)
         for (int h = 0; h < MM_QHEADS; h++) apply_rope(g_q + h * MM_HEAD_DIM, pos);
@@ -817,7 +945,7 @@ int mm_forward(mm_ctx *ctx, int token, int pos) {
 
         if (shown) { char t[32]; snprintf(t, sizeof(t), "L%d.att", l); dbg(t, g_att, 8); }
         if (g_dbg) { char t[48]; snprintf(t, sizeof(t), "[fwd] L%d attn done, o_proj...\n", l); mmb_log("%s", t); }
-        if (matvec_int4(ix->o[l], g_att, g_x, MM_HIDDEN, MM_QDIM) != MM_OK) return MM_ERR_TENSOR;
+        if (matvec(ix->o[l], g_att, g_x, MM_HIDDEN, MM_QDIM) != MM_OK) return MM_ERR_TENSOR;
         for (int i = 0; i < MM_HIDDEN; i++) g_x[i] += g_res[i];
 
         if (shown) { char t[32]; snprintf(t, sizeof(t), "L%d.x_attn", l); dbg(t, g_x, 8); }
@@ -827,11 +955,11 @@ int mm_forward(mm_ctx *ctx, int token, int pos) {
         rmsnorm_f32(g_hn, g_x, g_row, MM_HIDDEN, MM_RMS_EPS);
 
         if (g_dbg) { char t[48]; snprintf(t, sizeof(t), "[fwd] L%d ffn...\n", l); mmb_log("%s", t); }
-        if (matvec_int4(ix->gate[l], g_hn, g_ff,  MM_INTERMEDIATE, MM_HIDDEN) != MM_OK) return MM_ERR_TENSOR;
+        if (matvec(ix->gate[l], g_hn, g_ff,  MM_INTERMEDIATE, MM_HIDDEN) != MM_OK) return MM_ERR_TENSOR;
         if (shown) { char t[32]; snprintf(t, sizeof(t), "L%d.gate", l); dbg(t, g_ff, 8); }
-        if (matvec_int4(ix->up[l],   g_hn, g_ff2, MM_INTERMEDIATE, MM_HIDDEN) != MM_OK) return MM_ERR_TENSOR;
+        if (matvec(ix->up[l],   g_hn, g_ff2, MM_INTERMEDIATE, MM_HIDDEN) != MM_OK) return MM_ERR_TENSOR;
         for (int i = 0; i < MM_INTERMEDIATE; i++) g_ff2[i] = silu_f(g_ff[i]) * g_ff2[i];
-        if (matvec_int4(ix->down[l], g_ff2, g_x, MM_HIDDEN, MM_INTERMEDIATE) != MM_OK) return MM_ERR_TENSOR;
+        if (matvec(ix->down[l], g_ff2, g_x, MM_HIDDEN, MM_INTERMEDIATE) != MM_OK) return MM_ERR_TENSOR;
         for (int i = 0; i < MM_HIDDEN; i++) g_x[i] += g_res[i];
         if (shown) { char t[32]; snprintf(t, sizeof(t), "L%d.x_ffn", l); dbg(t, g_x, 8); }
         if (g_dbg) { char t[48]; snprintf(t, sizeof(t), "[fwd] L%d done\n", l); mmb_log("%s", t); }
@@ -841,7 +969,7 @@ int mm_forward(mm_ctx *ctx, int token, int pos) {
     get_vec_f32(ix->norm, g_row, MM_HIDDEN);
     rmsnorm_f32(g_hn, g_x, g_row, MM_HIDDEN, MM_RMS_EPS);
     if (shown) dbg("final_hn", g_hn, 8);
-    if (matvec_int4(ix->embed, g_hn, ctx->logits, MM_VOCAB, MM_HIDDEN) != MM_OK) return MM_ERR_TENSOR;
+    if (matvec(ix->embed, g_hn, ctx->logits, MM_VOCAB, MM_HIDDEN) != MM_OK) return MM_ERR_TENSOR;
 
     ctx->last_token = token;
     ctx->kv_len = pos + 1;
