@@ -9,14 +9,36 @@ git remote add origin git@github.com:na123-m/esp32-minimind.git
 git push -u origin main
 ```
 
-**提交身份**（已在 `.git/config` 中设定，此处备查以便换机重配）。若不设置，GitHub 上的 commit 不会链接到你的主页：
+**提交身份**（`.git/config` 中已设定，此处备查以便换机重配）。若不设置，GitHub 上的 commit 不会链接到你的主页：
 
 ```bash
-git config user.name  na123-m
-git config user.email 212063226+na123-m@users.noreply.github.com
+git config user.name  "你的用户名"
+git config user.email "你的邮箱"
 ```
 
-使用 noreply 地址前，需先在 GitHub `Settings → Emails` 勾选 **Keep my email addresses private**，该地址才会在提交中被识别为你的账号。好处是公开仓库不会暴露真实邮箱。
+想避免暴露真实邮箱，可在 GitHub `Settings → Emails` 勾选 **Keep my email addresses private**，
+然后使用页面给出的 `ID+username@users.noreply.github.com` 作为提交邮箱。
+该地址同样能把 commit 归属到账号，且不会在公开仓库中留下真实邮箱。
+
+### 推送方式
+
+HTTPS 与 SSH 两种均可，按网络环境选择：
+
+```bash
+# HTTPS（需要 personal access token 作为密码）
+git remote add origin https://github.com/<用户名>/esp32-minimind.git
+
+# SSH（需要先把公钥加到 GitHub → Settings → SSH and GPG keys）
+git remote add origin git@github.com:<用户名>/esp32-minimind.git
+```
+
+若 HTTPS 推送出现 TLS 握手失败（`GnuTLS recv error`、连接被重置等），
+通常是所在网络对 `github.com:443` 的限制所致，可改用 SSH（22 端口），
+或配置代理。用 `ssh -T git@github.com` 可快速验证 SSH 是否已认证成功：
+
+```
+Hi <用户名>! You've successfully authenticated, but GitHub does not provide shell access.
+```
 
 ## 仓库元信息
 
@@ -73,8 +95,8 @@ README 与 `NOTICE` 中同时给出上游仓库与**具体模型页面**（MiniM
 
 **发布阻塞项（缺一不可）：**
 
-- [x] `NOTICE` 中的作者占位符已填为 `na123-m (philia093)`
-- [x] `GITHUB_SETUP.md` 中的仓库地址已填为 `na123-m/esp32-minimind`
+- [ ] `NOTICE` 中的 `<YOUR NAME>` 已替换为真实作者名或 GitHub 用户名
+- [ ] `GITHUB_SETUP.md` 中的 `<用户名>` 已替换
 - [ ] `.git/config` 的 `user.name` / `user.email` 已改为你的 GitHub 身份
 - [ ] `.bin` 文件未被 git 跟踪
 
