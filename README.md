@@ -38,8 +38,8 @@ MiniMind2-Small（26M 参数）的 ESP32-S3 移植实现。纯 C 推理内核，
 |------|------|------|------|
 | factory | app | 0x10000 | 1.5 MB |
 | weights | data 0x40 | 0x190000 | 12.5 MB |
-| scales | data 0x40 | 0xE10000 | 0.9 MB |
-| tokpack | data 0x40 | 0xEF0000 | 128 KB |
+| scales | data 0x40 | 0xE10000 | 1.75 MB |
+| tokpack | data 0x40 | 0xFD0000 | 128 KB |
 
 修改分区布局需同步修改烧录偏移量。
 
@@ -77,7 +77,7 @@ arduino-cli compile --fqbn esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,Partition
 ```cmd
 esptool --chip esp32s3 --port COMx --baud 921600 write_flash 0x190000 minimind2_small_q4.bin
 esptool --chip esp32s3 --port COMx --baud 921600 write_flash 0xE10000 minimind2_small_q4_scales.bin
-esptool --chip esp32s3 --port COMx --baud 921600 write_flash 0xEF0000 tok_pack.bin
+esptool --chip esp32s3 --port COMx --baud 921600 write_flash 0xFD0000 tok_pack.bin
 ```
 
 固件烧 `build/minimind_esp32.ino.merged.bin` 到 0x0（已合并 bootloader、分区表、应用）。
@@ -129,10 +129,31 @@ opened 'tokpack' @0x0 size=131072
 
 瓶颈在权重读取：每生成一个 token 都要完整过一遍 8 层，权重从 Flash 经 cache 读入，12.35MB 的 int4 权重无法驻留 PSRAM。
 
+## 输出质量
+
+**能跑通，但只能做关键词联想，做不了推理。**
+
+已用 PC 后端（`tools/README-PC.md`）与 ESP32 逐字对比验证，两端输出完全一致，
+说明限制来自**参数量与量化精度**，而非实现缺陷：
+
+| 测试 | 结果 |
+|------|------|
+| `hi` | `Hi-havier, ..........`（触发重复检测中断）|
+| `介绍直升机` | `直升机是一自动驾驶出租车，可以自动驾驶，并且可以自动驾驶…`（短语循环）|
+| `1+1等于几` | `要做得好的数学家，您需要知道一个数学家的具体公式。以下是几个数学家的几个…` |
+
+模型能识别"这是数学问题"并联想出相关语义簇，但**无法完成算术**。
+实测 `temperature=0.7` 可摆脱短语循环，输出变为"您提到的对数怎么换算问题，
+我需要知道您提供的具体数值"——不再死循环，但仍未答对。
+
+26M 参数在 int4 量化下的能力上限即在此。若要真正的对话质量，需要更大模型或更低压缩比，
+这超出了 ESP32-S3 的 8MB PSRAM 预算。
+
 ## 已知限制
 
 - 上下文长度 `MM_MAX_CTX = 256`，KV cache 占 PSRAM 约 2MB（8 层 × 2 × 256 × 128 × 4B = 2,097,152 字节）
-- 模型能力上限为 26M 参数规模，不适用于复杂推理任务
+- **能力上限**：只能做关键词联想，无法完成算术或需要多步推理的任务（见上节实测）
+- 贪心采样易陷入短语循环，默认已改用 `temperature=0.7`
 - 无流式输出缓冲优化，首 token 延迟明显
 
 ## 许可

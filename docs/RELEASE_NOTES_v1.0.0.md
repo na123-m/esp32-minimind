@@ -30,6 +30,10 @@ esptool --chip esp32s3 --port COMx --baud 921600 write_flash 0xEF0000 tok_pack.b
 
 烧录偏移量由 `partitions.csv` 决定，修改分区表需同步调整。
 
+> ⚠️ **本文档对应 v1.0.0（旧分区表）**。v34 起 `scales` 分区扩至 0x1C0000，
+> `tokpack` 偏移从 `0xEF0000` 后移到 **`0xFD0000`**。若使用 v34 或更新的固件，
+> 请以仓库当前 `partitions.csv` 为准，否则固件读不到 tokenizer。
+
 ## 硬件要求
 
 ESP32-S3，16MB Flash，8MB PSRAM（N16R8）。
