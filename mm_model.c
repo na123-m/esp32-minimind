@@ -50,6 +50,7 @@ typedef struct {
 
 static int g_group_size = 128;      // 从 meta 读取
 static int g_scales_bpe  = 2;       // 2=fp16, 1=fp8
+static uint64_t g_sc_bytes = 0;     // 实际 scales 数据字节数 (parse_header 累加得出)
 
 static mm_file  *g_wf = NULL, *g_sf = NULL;
 static const uint8_t *g_wm = NULL, *g_sm = NULL;   // mmap 指针 (NULL=未映射)
@@ -139,6 +140,7 @@ static int parse_header(const char *wpath, const char *spath) {
             sc_pos += (uint64_t)g_tensors[i].shape[0] * ng * (uint64_t)g_scales_bpe;
         }
     }
+    g_sc_bytes = sc_pos;
     mmb_log("[init] parsed %d tensors, scales bytes=%u\n", g_nt, (unsigned)sc_pos);
     mmb_free(buf);
 
@@ -442,7 +444,12 @@ static size_t g_sc_f32_n = 0;
 
 static int build_scales_f32(void) {
     if (g_sc_f32) return 1;
-    size_t n_u16 = mmb_size(g_sf) / 2;         // fp16 个数
+    // 必须用 parse_header 累加出的实际 scales 字节数，不能用分区大小。
+    // 分区按 4KB 对齐并留有大量余量，用分区大小会把尾部 0xFF 也当 fp16
+    // 转换，多占 ~2MB PSRAM，进而挤掉 embed / layer0 的权重缓存。
+    size_t sc_actual = (size_t)g_sc_bytes;
+    if (sc_actual == 0 || sc_actual > mmb_size(g_sf)) sc_actual = mmb_size(g_sf);
+    size_t n_u16 = sc_actual / 2;              // fp16 个数
     size_t bytes = n_u16 * sizeof(float);
     g_sc_f32 = (float *)mmb_alloc(bytes);
     if (!g_sc_f32) { mmb_log("[E] scales f32 alloc failed (%u KB)\n", (unsigned)(bytes/1024)); return 0; }
@@ -604,7 +611,10 @@ static int matvec_int4(int t_idx, const float *x, float *y, int M, int N) {
             // 整数路径: int4 权重 x int8 激活, 全程 int32 累加
             if (use_int) {
                 const uint64_t sc_base = t->sc_offset / 2;
-                const float *sc_row = g_sc_f32 + sc_base + (size_t)r * ng;
+                // r 是批内行号，全局行号须为 base + r。
+                // 原实现用 r，只在"整批 = 整个矩阵"时才碰巧正确；
+                // 一旦 rows_per_batch < M（如 PSRAM 紧张或引入槽缓冲）就会错。
+                const float *sc_row = g_sc_f32 + sc_base + (size_t)(base + r) * ng;
                 const int bytes_per_group = gs / 2;
                 float acc = 0;
                 for (int g = 0; g < ng; g++) {
@@ -621,7 +631,7 @@ static int matvec_int4(int t_idx, const float *x, float *y, int M, int N) {
             // gs=64 时, 512 次 float 乘法降到 8 次
             if (g_sc_f32 && sb == 2 && (gs % 2 == 0) && (n_packed % (gs / 2) == 0)) {
                 const uint64_t sc_base = t->sc_offset / 2;
-                const float *sc_row = g_sc_f32 + sc_base + (size_t)r * ng;
+                const float *sc_row = g_sc_f32 + sc_base + (size_t)(base + r) * ng;
                 const int bytes_per_group = gs / 2;      // 每组的打包字节数
                 float acc = 0;
                 int pos = 0;                              // 元素下标
@@ -654,8 +664,8 @@ static int matvec_int4(int t_idx, const float *x, float *y, int M, int N) {
                     if (lo >= 8) lo -= 16;
                     if (hi >= 8) hi -= 16;
                     int i0 = 2 * k, i1 = 2 * k + 1;
-                    size_t g0 = (size_t)r * ng + (i0 / gs);
-                    size_t g1 = (size_t)r * ng + (i1 / gs);
+                    size_t g0 = (size_t)(base + r) * ng + (i0 / gs);
+                    size_t g1 = (size_t)(base + r) * ng + (i1 / gs);
                     g_batch_row[i0] = (float)lo * g_sc_f32[sc_base + g0];
                     g_batch_row[i1] = (float)hi * g_sc_f32[sc_base + g1];
                 }
