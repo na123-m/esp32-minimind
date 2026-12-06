@@ -32,7 +32,7 @@ A three-tier PSRAM cache (embedding / hot tensors / Flash) keeps the hottest dat
 | Throughput | ~0.6 token/s |
 | Context | 256 tokens |
 | Max generation | 32 tokens per turn |
-| Hardware | ESP32-S3-WROOM-1 N16R8 @ 240MHz, PSRAM in opi mode |
+| Hardware | ESP32-S3-WROOM-1 N16R8 @ 240MHz, 8MB PSRAM over OPI (8-bit SPI) bus |
 
 A 10-character Chinese reply takes roughly 20–30 seconds. Slow, but it is a real 26M LLM
 producing coherent output on a microcontroller with no host machine attached.

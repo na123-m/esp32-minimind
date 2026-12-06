@@ -88,5 +88,5 @@ You> 你好
 | `partition 'weights' not found` | 权重没烧或地址不对 | 检查 partitions.csv 与 esptool 地址 |
 | 完全没输出 | 日志走了 UART0 | 确认 `mmb_set_log_hook` 已调用 |
 | 编译报 `esp_partition.h not found` | 没选对开发板 | FQBN 必须是 `esp32:esp32:esp32s3` |
-| 一启动就重启 | PSRAM 配置不对 | FQBN 要带 `PSRAM=opi` |
+| 一启动就重启 | PSRAM 总线配置不对 | N16R8 的 PSRAM 走 8 线 OPI，FQBN 要带 `PSRAM=opi` |
 | 卡在 prefill 很久 | 正常，26M 模型在 MCU 上就是慢 | 耐心等 |

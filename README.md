@@ -57,7 +57,12 @@ FQBN：
 esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=custom
 ```
 
-`PSRAM=opi` 与 `PartitionScheme=custom` 为必须项：前者启用 8MB PSRAM，后者启用自定义分区表。
+`PSRAM=opi` 与 `PartitionScheme=custom` 为必须项，二者作用不同：
+
+- `PSRAM=opi` —— 指定 PSRAM 挂在 **OPI（Octal Peripheral Interface，8 线 SPI）** 总线上。这是总线位宽，不是容量。ESP32-S3 的 PSRAM 有 QSPI（4 线）和 OPI（8 线）两种接法，N16R8 模组的 8MB PSRAM 采用 OPI 接法；选错会导致 PSRAM 初始化失败、启动反复重启。
+- `PartitionScheme=custom` —— 采用 `partitions.csv` 定义的自定义分区表。
+
+> 注意区分：**8MB 是容量，来自模组型号 N16R8 的 R8；OPI 是 8 线总线**。两者都用「8」，但不是一回事。
 
 执行 `compile.bat`，或直接调用 arduino-cli：
 
@@ -120,7 +125,7 @@ opened 'tokpack' @0x0 size=131072
 
 ## 性能
 
-实测输出速度约 **0.6 token/s**（ESP32-S3 N16R8，240MHz，PSRAM opi 80MHz）。生成一个 10 字的回复需要约 20–30 秒。
+实测输出速度约 **0.6 token/s**（ESP32-S3 N16R8，240MHz，PSRAM 经 OPI 8 线总线 @80MHz）。生成一个 10 字的回复需要约 20–30 秒。
 
 瓶颈在权重读取：每生成一个 token 都要完整过一遍 8 层，权重从 Flash 经 cache 读入，12.35MB 的 int4 权重无法驻留 PSRAM。
 

@@ -81,7 +81,9 @@ MiniMind2-Small 在 ESP32-S3 上的移植项目。供接手者快速建立认知
 
 ESP32-S3-WROOM-1 **N16R8**：16MB Flash + 8MB PSRAM。
 
-PSRAM 必须为 **opi** 模式。N8R2 等小容量型号无法运行，权重装不下。
+PSRAM 必须接在 **OPI 总线**上（Octal Peripheral Interface，8 线 SPI）。
+`opi` 指的是**总线位宽 8 线**，不是容量——容量 8MB 来自模组型号 N16**R8** 的 R8。
+N8R2 等小容量型号无法运行，权重装不下（这是容量问题，与总线位宽无关）。
 
 ### 构建
 
@@ -91,7 +93,10 @@ FQBN：
 esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=custom
 ```
 
-两个参数缺一不可：`PSRAM=opi` 启用 8MB PSRAM，`PartitionScheme=custom` 启用自定义分区表。
+两个参数缺一不可，但作用不同：
+
+- `PSRAM=opi` —— 声明 PSRAM 走 **OPI（8 线 SPI）** bus，不是容量开关。选错（比如 N16R8 用了 quad）会导致 PSRAM 起不来、板子反复重启。
+- `PartitionScheme=custom` —— 启用 `partitions.csv` 自定义分区表。
 
 执行 `compile.bat`，或直接调 arduino-cli。不依赖 Python。
 
