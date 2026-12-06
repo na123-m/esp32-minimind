@@ -70,9 +70,9 @@ arduino-cli compile --fqbn esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,Partition
 权重三个文件分别烧到固定偏移：
 
 ```cmd
-esptool --chip esp32s3 --port COM5 --baud 921600 write_flash 0x190000 minimind2_small_q4.bin
-esptool --chip esp32s3 --port COM5 --baud 921600 write_flash 0xE10000 minimind2_small_q4_scales.bin
-esptool --chip esp32s3 --port COM5 --baud 921600 write_flash 0xEF0000 tok_pack.bin
+esptool --chip esp32s3 --port COMx --baud 921600 write_flash 0x190000 minimind2_small_q4.bin
+esptool --chip esp32s3 --port COMx --baud 921600 write_flash 0xE10000 minimind2_small_q4_scales.bin
+esptool --chip esp32s3 --port COMx --baud 921600 write_flash 0xEF0000 tok_pack.bin
 ```
 
 固件烧 `build/minimind_esp32.ino.merged.bin` 到 0x0（已合并 bootloader、分区表、应用）。
@@ -94,7 +94,7 @@ static const char *SYSTEM_PROMPT = "简短回复问题。用中文回答。";
 固件可用任意串口工具连接，但中文场景下有两个常见坑——`SerialPort` 默认编码是 ASCII、多字节字符会被读取边界切断。仓库内提供了处理好这两点的脚本：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools/serial-chat.ps1 -Port COM5
+powershell -ExecutionPolicy Bypass -File tools/serial-chat.ps1
 ```
 
 输入回车发送，`quit` 退出。详见 [tools/README.md](tools/README.md)。

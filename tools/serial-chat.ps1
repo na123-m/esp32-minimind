@@ -1,12 +1,48 @@
 # serial-chat.ps1 -- minimind serial chat, SAFE UTF-8 streaming
 # Fixes multibyte split issue by using a persistent Decoder
-# Usage: powershell -ExecutionPolicy Bypass -File serial-chat.ps1 -Port COM5
+# Usage: powershell -ExecutionPolicy Bypass -File serial-chat.ps1
+#        powershell -ExecutionPolicy Bypass -File serial-chat.ps1 -Port COM7
+# 不指定 -Port 时自动检测串口；有多个可用时会让你选。
 
-param([string]$Port = "COM5", [int]$Baud = 115200)
+param([string]$Port = "", [int]$Baud = 115200)
 
 chcp 65001 > $null
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 [Console]::InputEncoding  = [System.Text.Encoding]::UTF8
+
+# --- 未指定端口时自动检测 ---
+if ([string]::IsNullOrEmpty($Port)) {
+    $all = [System.IO.Ports.SerialPort]::GetPortNames()
+    if ($all.Count -eq 0) {
+        Write-Host "[FAIL] 未检测到任何串口。请确认设备已连接、驱动已装（CH340 / CP210x / 内置 USB-JTAG）。" -ForegroundColor Red
+        Write-Host "       若确认有串口，可手动指定: -Port COMx" -ForegroundColor Yellow
+        Read-Host "Enter to exit"
+        exit 1
+    }
+    if ($all.Count -eq 1) {
+        $Port = $all[0]
+        Write-Host "[auto] 检测到串口: $Port" -ForegroundColor DarkGray
+    } else {
+        Write-Host "检测到 $($all.Count) 个串口，请选择:" -ForegroundColor Yellow
+        for ($i = 0; $i -lt $all.Count; $i++) {
+            $desc = ""
+            try {
+                $d = Get-CimInstance Win32_SerialPort -Filter "DeviceID='$($all[$i])'" -ErrorAction Stop
+                if ($d) { $desc = " - " + $d.Description }
+            } catch {}
+            Write-Host "  [$i] $($all[$i])$desc"
+        }
+        $sel = Read-Host "输入序号（回车默认 0）"
+        if ([string]::IsNullOrWhiteSpace($sel)) { $sel = "0" }
+        $idx = 0
+        if (-not [int]::TryParse($sel, [ref]$idx) -or $idx -lt 0 -or $idx -ge $all.Count) {
+            Write-Host "[FAIL] 序号无效" -ForegroundColor Red
+            Read-Host "Enter to exit"
+            exit 1
+        }
+        $Port = $all[$idx]
+    }
+}
 
 $sp = New-Object System.IO.Ports.SerialPort $Port, $Baud, "None", 8, "One"
 $sp.ReadTimeout  = 100

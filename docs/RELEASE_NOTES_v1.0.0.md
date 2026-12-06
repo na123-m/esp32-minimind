@@ -21,9 +21,9 @@ fc870fb1993b97050118efac9fab6dcb  minimind2_small_q4_scales.bin
 ## 烧录
 
 ```cmd
-esptool --chip esp32s3 --port COM5 --baud 921600 write_flash 0x190000 minimind2_small_q4.bin
-esptool --chip esp32s3 --port COM5 --baud 921600 write_flash 0xE10000 minimind2_small_q4_scales.bin
-esptool --chip esp32s3 --port COM5 --baud 921600 write_flash 0xEF0000 tok_pack.bin
+esptool --chip esp32s3 --port COMx --baud 921600 write_flash 0x190000 minimind2_small_q4.bin
+esptool --chip esp32s3 --port COMx --baud 921600 write_flash 0xE10000 minimind2_small_q4_scales.bin
+esptool --chip esp32s3 --port COMx --baud 921600 write_flash 0xEF0000 tok_pack.bin
 ```
 
 固件烧 `merged.bin` 到 0x0。

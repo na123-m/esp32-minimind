@@ -39,6 +39,6 @@ echo ============================================================
 dir build\*.bin 2>nul
 echo.
 echo 下一步烧录:
-echo   esptool --chip esp32s3 --port COM5 write_flash 0x0 build\minimind_esp32.ino.merged.bin
+echo   esptool --chip esp32s3 --port COMx write_flash 0x0 build\minimind_esp32.ino.merged.bin
 echo.
 pause

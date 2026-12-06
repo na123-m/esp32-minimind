@@ -8,18 +8,36 @@ Windows PowerShell 串口对话工具，用于和运行 MiniMind 固件的 ESP32
 
 ### 用法
 
+**自动检测端口（推荐）**
+
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools/serial-chat.ps1 -Port COM5
+powershell -ExecutionPolicy Bypass -File tools/serial-chat.ps1
+```
+
+不指定 `-Port` 时会自动扫描当前可用串口：
+
+- 只有一个 → 直接使用，并打印 `[auto] 检测到串口: COMx`
+- 有多个 → 列出序号与设备描述，让你选
+- 一个都没有 → 提示检查连线与驱动（CH340 / CP210x / 内置 USB-JTAG）
+
+**手动指定端口**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools/serial-chat.ps1 -Port COM7
 ```
 
 参数：
 
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
-| `-Port` | `COM5` | 串口号，按实际设备管理器里的编号改 |
+| `-Port` | 自动检测 | 留空则自动扫描；需要固定端口时手动传值 |
 | `-Baud` | `115200` | 波特率，需与固件 `Serial.begin(115200)` 一致 |
 
 输入文字后回车发送，输入 `quit` 退出。
+
+> 脚本为什么不在代码里写死端口：串口号由系统和 USB 枚举顺序决定，
+> 同一块板子换台电脑、换个 USB 口都可能变。写死默认值会让别人拿到脚本后
+> 直接报错，所以这里做成运行时检测。
 
 ### 为什么需要它
 
