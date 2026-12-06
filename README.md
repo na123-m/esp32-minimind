@@ -89,6 +89,16 @@ static const char *SYSTEM_PROMPT = "简短回复问题。用中文回答。";
 
 修改后需重新编译烧录，该字符串编译进固件。
 
+## 串口交互工具
+
+固件可用任意串口工具连接，但中文场景下有两个常见坑——`SerialPort` 默认编码是 ASCII、多字节字符会被读取边界切断。仓库内提供了处理好这两点的脚本：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools/serial-chat.ps1 -Port COM5
+```
+
+输入回车发送，`quit` 退出。详见 [tools/README.md](tools/README.md)。
+
 ## 已验证环境
 
 - 芯片：ESP32-S3-WROOM-1 N16R8
