@@ -25,3 +25,6 @@ desktop.ini
 *.log
 *.tmp
 *.bak
+
+# Release 附件（权重，不上传 Git）
+release-assets/
