@@ -70,6 +70,8 @@ You> 你好
 [I] generated 12 tok in 6000 ms (2.00 tok/s)
 ```
 
+> 注：上面 `2.00 tok/s` 是开发初期的预估值，非实测。实际部署测得约 0.6 tok/s，见 README「性能」一节。
+
 ## 关键点
 
 **日志走 Serial，不走 UART0**
