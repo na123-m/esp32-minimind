@@ -7,7 +7,7 @@ MiniMind2-Small（26M 参数）的 ESP32-S3 移植实现。纯 C 推理内核，
 - 在 ESP32-S3（16MB Flash + 8MB PSRAM）上加载 26M 参数语言模型
 - int4 权重量化（group_size=64），权重驻留 Flash 分区，运行时按需读取
 - 提供串口对话接口，115200 波特率，行输入行输出
-- 同一份推理代码可在 PC 与 ESP32 上编译，平台差异隔离在 backend 层
+- 推理代码与平台解耦：差异收敛在 `mm_backend.h` 抽象层，当前仅实现 ESP32 后端
 
 ## 实现
 
@@ -15,7 +15,7 @@ MiniMind2-Small（26M 参数）的 ESP32-S3 移植实现。纯 C 推理内核，
 
 `mm_model.c` 实现前向传播：embedding 查表、多头注意力、FFN、RMSNorm、最终 logits 采样。权重以 int4 打包格式存储，加载时解码为 int8 参与计算。
 
-`mm_pie.c` 使用 ESP32-S3 的 PIE（Processor Instruction Extensions）SIMD 指令实现 int8 点积与反量化，为可选加速路径，编译开关控制。
+`mm_pie.c` 为整数点积实现：int4 解包后与 int8 激活乘加，全程 int32 累加，组尾统一转 float，4 路循环展开提升 ILP。**当前为纯 C 实现**，PIE（Processor Instruction Extensions）SIMD 汇编为预留方向、尚未实现；`mm_pie.h` 中的 `MM_USE_PIE` 宏目前未被任何 `#if` 引用，改动它不产生行为差异。
 
 `mm_tok.c` 实现 BPE 解码，token 表由 `tok_pack.bin` 提供。
 
@@ -45,7 +45,7 @@ MiniMind2-Small（26M 参数）的 ESP32-S3 移植实现。纯 C 推理内核，
 
 ### 平台抽象
 
-`mm_backend.h` 定义三个接口：文件/分区读取、内存分配、日志输出。`mm_backend_esp.c` 为 ESP32 实现，PC 端另有实现用于离线验证推理正确性。
+`mm_backend.h` 定义块读取、内存分配、日志输出三类接口。**当前仓库仅提供 `mm_backend_esp.c`（ESP32-S3 实现）**；PC 端后端尚未提供，因此推理正确性目前无法在 PC 上离线验证——补齐 `mm_backend_pc.c` 是后续工作的前置项。
 
 移植到其他平台只需重新实现该头文件。
 
@@ -116,10 +116,24 @@ opened 'tokpack' @0x0 size=131072
 
 ## 已知限制
 
-- 上下文长度 `MM_MAX_CTX = 256`，KV cache 占 PSRAM 约 4MB
+- 上下文长度 `MM_MAX_CTX = 256`，KV cache 占 PSRAM 约 2MB（8 层 × 2 × 256 × 128 × 4B = 2,097,152 字节）
 - 模型能力上限为 26M 参数规模，不适用于复杂推理任务
 - 无流式输出缓冲优化，首 token 延迟明显
 
 ## 许可
 
-推断层代码为本项目新增，模型与训练方法来自 [jingyaogong/minimind](https://github.com/jingyaogong/minimind)，Apache-2.0。修改内容见 [NOTICE](NOTICE)。
+本项目以 **Apache License 2.0** 发布，全文见 [LICENSE](LICENSE)。
+
+与上游的关系分两层，请勿混淆：
+
+| 对象 | 来源 | 许可 |
+|------|------|------|
+| **代码**（`mm_model.c`、`mm_tok.c`、`mm_pie.c`、`mm_backend_*.c`、`minimind_esp32.ino` 等） | 本项目原创的 C 推理实现，未复制上游 Python 代码 | Apache-2.0，版权归本项目作者 |
+| **模型权重**（`minimind2_small_q4*.bin`） | 由上游训练产物量化而来，属上游模型的衍生作品 | 随上游 Apache-2.0 |
+
+上游项目：[jingyaogong/minimind](https://github.com/jingyaogong/minimind)（Apache-2.0）。
+本项目针对的模型：[MiniMind2-Small](https://huggingface.co/jingyaogong/MiniMind2-Small)。
+
+**模型结构未被修改。** 超参（`hidden_size=512`、`intermediate_size=1408`、`num_hidden_layers=8`、`num_attention_heads=8`、`num_key_value_heads=2`、`head_dim=64`、`vocab_size=6400`、`rope_theta=1e6`、`tie_word_embeddings=true`）与上游 `config.json` 逐项一致。其中 `intermediate_size` 在上游 MiniMind2 中本即为 1408（非 Llama 常见的 1664），并非本项目为适配嵌入式所做的裁剪。
+
+修改内容与新增文件清单见 [NOTICE](NOTICE)。

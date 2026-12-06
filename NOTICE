@@ -1,18 +1,82 @@
 esp32-minimind
-Copyright (c) 2026 <YOUR NAME>
+Copyright (c) 2026 na123-m (philia093)
+https://github.com/na123-m
 
-This product is a derivative work of MiniMind:
-  https://github.com/jingyaogong/minimind
-  Copyright (c) jingyaogong
-  Licensed under the Apache License, Version 2.0
+====================================================================
+ 本项目的性质：两层关系，请勿混淆
+====================================================================
 
-Modifications made by this project (per Apache-2.0 Section 4(b)):
-  - Added an embedded inference kernel written in C for ESP32-S3
-    (mm_model.c, mm_tok.c, mm_pie.c, mm_backend_esp.c)
-  - Added an Arduino sketch entry point (minimind_esp32.ino)
-  - Added a custom partition table for 16MB flash (partitions.csv)
-  - Added int4-quantized weight loading via esp_partition
+【第一层 · 代码】
+  本项目中的 C 推理实现与 Arduino 工程为本项目原创，
+  并非从上游 Python 代码移植或改写而来：
 
-The original upstream training code was NOT modified.
-Model weights were produced by upstream training methods and then
-quantized to int4 for embedded deployment.
+    mm_model.c / mm_model.h     前向传播内核
+    mm_tok.c   / mm_tok.h       ByteLevel-BPE tokenizer
+    mm_pie.c   / mm_pie.h       整数点积
+    mm_backend.h                平台抽象接口
+    mm_backend_esp.c            ESP32-S3 后端实现
+    minimind_esp32.ino          Arduino 入口与串口对话
+    partitions.csv              16MB Flash 分区表
+    compile.bat                 一键编译脚本
+
+  这部分代码版权归本项目作者，以 Apache License 2.0 发布。
+
+【第二层 · 模型权重】
+  release-assets/ 下的三个二进制文件是上游模型的衍生作品：
+
+    minimind2_small_q4.bin         int4 量化权重
+    minimind2_small_q4_scales.bin  量化 scales（fp16）
+    tok_pack.bin                  tokenizer 打包表
+
+  它们由上游 MiniMind2-Small 的训练产物量化而成，
+  受上游 Apache License 2.0 约束，其版权与许可归属上游作者。
+
+====================================================================
+ 上游声明（Apache-2.0 Section 4(b) / 4(d)）
+====================================================================
+
+  This product includes software and model weights derived from MiniMind:
+
+    Project:  https://github.com/jingyaogong/minimind
+    Model:    https://huggingface.co/jingyaogong/MiniMind2-Small
+    Copyright (c) jingyaogong
+    Licensed under the Apache License, Version 2.0
+    License text: https://www.apache.org/licenses/LICENSE-2.0
+
+====================================================================
+ 本项目所做的修改 / 新增
+====================================================================
+
+  Per Apache-2.0 Section 4(b), notice is given that this project
+  produces from the Work the following derivative artifacts:
+
+  - 将上游模型权重离线量化为 int4（group_size=64），
+    生成上述两个 .bin 文件
+  - 将 tokenizer 序列化为自定义二进制包 tok_pack.bin
+
+  并且新增（非上游代码的修改，而是独立编写的部署层）：
+
+  - ESP32-S3 上的 C 语言推理内核与内存管理
+  - 基于 esp_partition / mmap 的权重驻留与按需读取
+  - 三层 PSRAM 缓存策略
+  - 串口对话交互
+
+====================================================================
+ 未修改的部分
+====================================================================
+
+  1. 上游训练代码未被修改、未被包含在本仓库中。
+  2. 模型结构未被修改。超参与上游 config.json 逐项一致：
+       hidden_size=512, intermediate_size=1408, num_hidden_layers=8,
+       num_attention_heads=8, num_key_value_heads=2, head_dim=64,
+       vocab_size=6400, rope_theta=1000000.0, tie_word_embeddings=true
+     其中 intermediate_size=1408 为上游 MiniMind2 的原始取值
+     （非 Llama 常见的 1664），并非本项目为嵌入式部署所做的裁剪。
+
+====================================================================
+ Apache-2.0 Section 6 · 商标
+====================================================================
+
+  This product does not claim any trademark rights in "MiniMind".
+  The name is used only to identify the upstream model this port runs,
+  and to comply with the attribution requirements of the License.
