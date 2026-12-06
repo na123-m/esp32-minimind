@@ -75,7 +75,7 @@ $dec = [System.Text.Encoding]::UTF8.GetDecoder()
 $cn = $dec.GetChars($bbuf, 0, $n, $cbuf, 0)
 ```
 
-This is the key difference between `Decoder` and `Encoding.GetString()` —
+This is the key difference between `Decoder` and `Encoding.GetString()` --
 the former keeps state across calls, the latter parses from scratch every time.
 
 ### Correspondence in the firmware
