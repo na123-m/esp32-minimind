@@ -125,7 +125,18 @@ static mm_tok *g_tok = NULL;
 #define BOOT_BTN_PIN 0
 
 // 固件版本号 (每次改代码都要更新, 便于确认烧的是哪版)
-#define MM_FW_VERSION  "v33-final-2026-12-06"
+#define MM_FW_VERSION  "v34-2026-12-06"
+
+// ---- 采样配置 ----
+// 贪心 (temp=0) 在 26M 模型上容易卡进短语循环且出不来; 实测 0.7 明显更好。
+// 设 0 可退回纯贪心以复现旧行为。
+#define MM_TEMPERATURE  0.70f
+#define MM_TOPK         40
+// 重复检测: 检测最近窗口内 n-gram 的重复次数
+// 旧版只抓"同一 token 连续 6 次", 抓不到"数学家/公式/几个"这种短语循环。
+#define MM_REPEAT_WINDOW   48    // 回看窗口 (token 数)
+#define MM_REPEAT_NGRAM    3     // 检测的 n-gram 长度
+#define MM_REPEAT_MAXHIT   3     // 同一 n-gram 出现 >= 此次数即判定循环
 
 #define MAX_INPUT   192
 #define MAX_NEW_TOK 32
@@ -183,7 +194,11 @@ static void generate_reply(const char *user_text) {
 
     // ---- decode ----
     int pos = n_ids;
-    int token = mm_argmax(g_ctx.logits, MM_VOCAB);
+    uint32_t rng = (uint32_t)(esp_timer_get_time() ^ 0x5bd1e995u);
+    if (rng == 0) rng = 0x1u;
+    int token = (MM_TEMPERATURE > 0.0f)
+              ? mm_sample(g_ctx.logits, MM_VOCAB, MM_TEMPERATURE, MM_TOPK, &rng)
+              : mm_argmax(g_ctx.logits, MM_VOCAB);
     int eos = mmt_eos(g_tok);
     int64_t td0 = esp_timer_get_time();
     int generated = 0;
@@ -191,17 +206,38 @@ static void generate_reply(const char *user_text) {
     out_str(">>> ");
     char out[600]; out[0] = 0;
     int  out_len = 0;
-    int hist[32]; int nhist = 0;
+    // 回看窗口: 环形缓冲, 保存最近 MM_REPEAT_WINDOW 个 token
+    static int hist[MM_REPEAT_WINDOW];
+    int nhist = 0;
     for (int step = 0; step < MAX_NEW_TOK; step++) {
         if (token == eos) break;
 
-        // 重复检测: 同一 token 连续 6 次 -> 停
-        hist[nhist % 32] = token; nhist++;
-        if (nhist >= 6) {
-            int same = 1;
-            for (int j = 1; j < 6; j++)
-                if (hist[(nhist - 1 - j) % 32] != token) { same = 0; break; }
-            if (same) { dual_println("\n[W] repeat detected, stop"); break; }
+        // ---- 重复检测 (n-gram) ----
+        // 把当前 token 入窗后, 看末尾这段 n-gram 在窗口里出现过几次。
+        // 只抓连续重复是不够的: 短语循环每个 token 都和上一个不同。
+        hist[nhist % MM_REPEAT_WINDOW] = token; nhist++;
+        {
+            int win = nhist < MM_REPEAT_WINDOW ? nhist : MM_REPEAT_WINDOW;
+            if (win >= MM_REPEAT_NGRAM) {
+                int hits = 0;
+                // 末尾 n-gram 的长度与起点(在窗口内的偏移);
+                // 从最旧到最新扫, 比较每个 n-gram 是否与末尾相同
+                for (int start = 0; start + MM_REPEAT_NGRAM <= win; start++) {
+                    int same = 1;
+                    for (int k = 0; k < MM_REPEAT_NGRAM; k++) {
+                        int idx = (nhist - win + start + k) % MM_REPEAT_WINDOW;
+                        int ref = (nhist - MM_REPEAT_NGRAM + k) % MM_REPEAT_WINDOW;
+                        if (hist[idx] != hist[ref]) { same = 0; break; }
+                    }
+                    if (same) hits++;
+                }
+                // hits 至少含末尾自身那一次
+                if (hits >= MM_REPEAT_MAXHIT) {
+                    dual_printf("\n[W] repeat detected (%d-gram x%d), stop\n",
+                                MM_REPEAT_NGRAM, hits);
+                    break;
+                }
+            }
         }
 
         // 单行原地刷新: [进度] 已生成的文本
@@ -228,7 +264,9 @@ static void generate_reply(const char *user_text) {
             break;
         }
         pos++;
-        token = mm_argmax(g_ctx.logits, MM_VOCAB);
+        token = (MM_TEMPERATURE > 0.0f)
+              ? mm_sample(g_ctx.logits, MM_VOCAB, MM_TEMPERATURE, MM_TOPK, &rng)
+              : mm_argmax(g_ctx.logits, MM_VOCAB);
         delay(1);
     }
     int64_t td1 = esp_timer_get_time();
