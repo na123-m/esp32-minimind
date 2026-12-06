@@ -11,37 +11,46 @@ chcp 65001 > $null
 [Console]::InputEncoding  = [System.Text.Encoding]::UTF8
 
 # --- 未指定端口时自动检测 ---
+# 注意: GetPortNames() 在无串口时可能返回 $null 而非空数组，
+#       必须先包一层 @() 并用 Where-Object 滤掉空值，
+#       否则后续 $all[$i] 会抛 "无法对 Null 数组进行索引"。
 if ([string]::IsNullOrEmpty($Port)) {
-    $all = [System.IO.Ports.SerialPort]::GetPortNames()
+    $all = @([System.IO.Ports.SerialPort]::GetPortNames() | Where-Object { $_ })
+
     if ($all.Count -eq 0) {
-        Write-Host "[FAIL] 未检测到任何串口。请确认设备已连接、驱动已装（CH340 / CP210x / 内置 USB-JTAG）。" -ForegroundColor Red
-        Write-Host "       若确认有串口，可手动指定: -Port COMx" -ForegroundColor Yellow
-        Read-Host "Enter to exit"
+        Write-Host "[FAIL] 未检测到任何串口。" -ForegroundColor Red
+        Write-Host "       请确认：设备已插好、驱动已装（CH340 / CP210x / 内置 USB-JTAG）。" -ForegroundColor Yellow
+        Write-Host "       若设备管理器里能看到端口，可手动指定：-Port COM3" -ForegroundColor Yellow
+        Read-Host "按 Enter 退出"
         exit 1
     }
+
     if ($all.Count -eq 1) {
-        $Port = $all[0]
+        $Port = [string]$all[0]
         Write-Host "[auto] 检测到串口: $Port" -ForegroundColor DarkGray
     } else {
         Write-Host "检测到 $($all.Count) 个串口，请选择:" -ForegroundColor Yellow
         for ($i = 0; $i -lt $all.Count; $i++) {
-            $desc = ""
-            try {
-                $d = Get-CimInstance Win32_SerialPort -Filter "DeviceID='$($all[$i])'" -ErrorAction Stop
-                if ($d) { $desc = " - " + $d.Description }
-            } catch {}
-            Write-Host "  [$i] $($all[$i])$desc"
+            Write-Host ("  [{0}] {1}" -f $i, [string]$all[$i])
         }
-        $sel = Read-Host "输入序号（回车默认 0）"
+        Write-Host "  （不确定是哪个：拔掉板子再运行一次，消失的那个就是）" -ForegroundColor DarkGray
+        $sel = Read-Host "输入序号（直接回车选 0）"
         if ([string]::IsNullOrWhiteSpace($sel)) { $sel = "0" }
         $idx = 0
         if (-not [int]::TryParse($sel, [ref]$idx) -or $idx -lt 0 -or $idx -ge $all.Count) {
             Write-Host "[FAIL] 序号无效" -ForegroundColor Red
-            Read-Host "Enter to exit"
+            Read-Host "按 Enter 退出"
             exit 1
         }
-        $Port = $all[$idx]
+        $Port = [string]$all[$idx]
     }
+
+    if ([string]::IsNullOrWhiteSpace($Port)) {
+        Write-Host "[FAIL] 端口名为空，请用 -Port COMx 手动指定。" -ForegroundColor Red
+        Read-Host "按 Enter 退出"
+        exit 1
+    }
+    Write-Host "[info] 使用端口: $Port @ $Baud" -ForegroundColor DarkGray
 }
 
 $sp = New-Object System.IO.Ports.SerialPort $Port, $Baud, "None", 8, "One"
