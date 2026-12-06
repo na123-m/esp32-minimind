@@ -558,9 +558,14 @@ static int matvec_int4(int t_idx, const float *x, float *y, int M, int N) {
         use_int = 1;
     }
 
-    int rows_per_batch = (int)(g_batch_cap / (size_t)n_packed);
-    int sc_limit = (int)((g_batch_cap / 8) / (size_t)sc_row_bytes);
-    if (sc_limit < rows_per_batch) rows_per_batch = sc_limit;
+    int rows_per_batch;
+    if (g_batch_cap == 0) {
+        rows_per_batch = 0x7FFFFFFF;   // 无批缓冲（预读模式），由下面的槽约束定
+    } else {
+        rows_per_batch = (int)(g_batch_cap / (size_t)n_packed);
+        int sc_limit = (int)((g_batch_cap / 8) / (size_t)sc_row_bytes);
+        if (sc_limit < rows_per_batch) rows_per_batch = sc_limit;
+    }
 
     // 预读槽容量约束：每批的权重与 scales 都必须放进一个槽。
     // 历史上这里漏了这条，导致 batch 可达 512KB 而槽只有 48KB → 越界写 → segfault。
@@ -911,8 +916,20 @@ int mm_model_init(mm_ctx *ctx, const char *wpath, const char *spath) {
     mmb_log("[init] cached %d tensors\n", g_cslot_used);
 
     mmb_log("[init] starting prefetch pipeline...\n");
-    if (mmpf_init(&g_pf) == 0) { g_pf_ready = 1; }
-    else mmb_log("[init] prefetch init failed, single-core mode\n");
+    if (mmpf_init(&g_pf) == 0) {
+        g_pf_ready = 1;
+        // 预读启用且走 mmap 时，批量缓冲不再被使用（数据直接从槽里取）。
+        // 释放它可回收 576KB PSRAM —— 否则 8MB 装不下预读槽。
+        if (g_wm && g_sm) {
+            if (g_batch_bytes) { mmb_free(g_batch_bytes); g_batch_bytes = NULL; }
+            if (g_batch_sc)    { mmb_free(g_batch_sc);    g_batch_sc    = NULL; }
+            g_batch_cap = 0;
+            mmb_log("[init] released batch buffers (prefetch active), +%dKB\n",
+                    (BATCH_BUF_KB + BATCH_BUF_KB/8));
+        }
+    } else {
+        mmb_log("[init] prefetch init failed, single-core mode\n");
+    }
 
     mmb_log("[init] building RoPE tables...\n");
     build_rope_tables();
