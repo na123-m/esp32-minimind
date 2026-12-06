@@ -108,11 +108,17 @@ opened 'tokpack' @0x0 size=131072
 [fw] v33-final-2026-12-06
 ```
 
+## 性能
+
+实测输出速度约 **0.6 token/s**（ESP32-S3 N16R8，240MHz，PSRAM opi 80MHz）。生成一个 10 字的回复需要约 20–30 秒。
+
+瓶颈在权重读取：每生成一个 token 都要完整过一遍 8 层，权重从 Flash 经 cache 读入，12.35MB 的 int4 权重无法驻留 PSRAM。
+
 ## 已知限制
 
-- 推理速度受 Flash 读取带宽限制，长输出约每秒 1–3 token
-- 上下文长度限制在 256 token，受 PSRAM 容量与 KV cache 大小约束
+- 上下文长度 `MM_MAX_CTX = 256`，KV cache 占 PSRAM 约 4MB
 - 模型能力上限为 26M 参数规模，不适用于复杂推理任务
+- 无流式输出缓冲优化，首 token 延迟明显
 
 ## 许可
 
