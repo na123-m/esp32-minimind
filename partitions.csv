@@ -1,0 +1,14 @@
+# ESP32-S3 N16R8 (16MB Flash) 分区表
+# Name,   Type, SubType, Offset,   Size,     Flags
+# 说明:
+#   - app 1.5MB 给固件
+#   - weights 12.5MB: minimind2_small_q4.bin (int4 gs=64, 12.35MB)
+#   - scales  0.9MB : minimind2_small_q4_scales.bin (fp16, 0.77MB)
+#   - tokpack 64KB  : tok_pack.bin (74KB 略超, 用 128KB 保险)
+
+nvs,      data, nvs,     0x9000,   0x6000,
+phy_init, data, phy,     0xf000,   0x1000,
+factory,  app,  factory, 0x10000,  0x180000,
+weights,  data, 0x40,    0x190000, 0xC80000,
+scales,   data, 0x40,    0xE10000, 0x0E0000,
+tokpack,  data, 0x40,    0xEF0000, 0x020000,

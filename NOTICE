@@ -1,0 +1,18 @@
+esp32-minimind
+Copyright (c) 2026 <YOUR NAME>
+
+This product is a derivative work of MiniMind:
+  https://github.com/jingyaogong/minimind
+  Copyright (c) jingyaogong
+  Licensed under the Apache License, Version 2.0
+
+Modifications made by this project (per Apache-2.0 Section 4(b)):
+  - Added an embedded inference kernel written in C for ESP32-S3
+    (mm_model.c, mm_tok.c, mm_pie.c, mm_backend_esp.c)
+  - Added an Arduino sketch entry point (minimind_esp32.ino)
+  - Added a custom partition table for 16MB flash (partitions.csv)
+  - Added int4-quantized weight loading via esp_partition
+
+The original upstream training code was NOT modified.
+Model weights were produced by upstream training methods and then
+quantized to int4 for embedded deployment.

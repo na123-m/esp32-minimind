@@ -1,0 +1,27 @@
+# 编译产物
+build/
+*.bin
+*.elf
+*.map
+*.merged.bin
+
+# 模型权重（走 Release 分发，不进 Git）
+minimind2_small_q4.bin
+minimind2_small_q4_scales.bin
+tok_pack.bin
+
+# Arduino / IDE
+.vscode/
+.idea/
+*.code-workspace
+arduino-cli.yaml
+
+# 系统垃圾
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 日志与临时文件
+*.log
+*.tmp
+*.bak
