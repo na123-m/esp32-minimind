@@ -13,8 +13,12 @@ PC 端与 ESP32 端共用 `mm_model.c` / `mm_pie.c` / `mm_tok.c`，
 
 ```bash
 gcc -O2 -std=c11 -I. \
-    mm_backend_pc.c mm_model.c mm_pie.c mm_tok.c tools/mm_pc_main.c \
-    -o build/mm_pc -lm
+    tools/pc/mm_backend_pc.c mm_model.c mm_pie.c mm_tok.c mm_prefetch.c \
+    tools/mm_pc_main.c -o build/mm_pc -lm
+
+注意 `mm_backend_pc.c` 放在 `tools/pc/` 而不是项目根目录 ——
+arduino-cli 会编译 sketch 根目录下所有 .c 文件，若把 PC 后端放在那里，
+会与 `mm_backend_esp.c` 的符号冲突。
 ```
 
 不需要额外依赖（只用 libc + libm）。
