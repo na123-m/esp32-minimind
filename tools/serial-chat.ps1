@@ -1,78 +1,94 @@
-﻿# serial-chat.ps1 -- minimind serial chat, SAFE UTF-8 streaming
-# Fixes multibyte split issue by using a persistent Decoder
-# Usage: powershell -ExecutionPolicy Bypass -File serial-chat.ps1
-#        powershell -ExecutionPolicy Bypass -File serial-chat.ps1 -Port COM7
-# 不指定 -Port 时自动检测串口；有多个可用时会让你选。
+﻿# serial-chat.ps1 -- MiniMind ESP32 serial chat, UTF-8 safe streaming
+#
+# Usage:
+#   .\serial-chat.ps1                 auto-detect serial port
+#   .\serial-chat.ps1 -Port COM3      explicit port
+#   .\serial-chat.ps1 -Port COM3 -Baud 115200
+#
+# Note: the leading ".\" is required. Without it PowerShell searches PATH
+#       instead of the current directory.
 
-param([string]$Port = "", [int]$Baud = 115200)
+param(
+    [string]$Port = "",
+    [int]$Baud = 115200
+)
 
-chcp 65001 > $null
+# --- UTF-8 console ---
+try { chcp 65001 > $null } catch {}
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 [Console]::InputEncoding  = [System.Text.Encoding]::UTF8
 
-# --- 未指定端口时自动检测 ---
-# 注意: GetPortNames() 在无串口时可能返回 $null 而非空数组，
-#       必须先包一层 @() 并用 Where-Object 滤掉空值，
-#       否则后续 $all[$i] 会抛 "无法对 Null 数组进行索引"。
+# --- auto-detect port when not specified ---
+# GetPortNames() may return $null instead of an empty array when no port
+# exists. $null.Count does not throw in PS 5.1, so the empty-array check
+# would silently pass and $all[$i] would raise "Cannot index into a null
+# array". Wrap with @() to force an array and filter out empty values.
 if ([string]::IsNullOrEmpty($Port)) {
     $all = @([System.IO.Ports.SerialPort]::GetPortNames() | Where-Object { $_ })
 
     if ($all.Count -eq 0) {
-        Write-Host "[FAIL] 未检测到任何串口。" -ForegroundColor Red
-        Write-Host "       请确认：设备已插好、驱动已装（CH340 / CP210x / 内置 USB-JTAG）。" -ForegroundColor Yellow
-        Write-Host "       若设备管理器里能看到端口，可手动指定：-Port COM3" -ForegroundColor Yellow
-        Read-Host "按 Enter 退出"
+        Write-Host "[FAIL] No serial port found." -ForegroundColor Red
+        Write-Host "       Check that the board is connected and the driver is installed" -ForegroundColor Yellow
+        Write-Host "       (CH340 / CP210x / built-in USB-JTAG)." -ForegroundColor Yellow
+        Write-Host "       If Device Manager shows a port, specify it manually: -Port COM3" -ForegroundColor Yellow
+        Read-Host "Press Enter to exit"
         exit 1
     }
 
     if ($all.Count -eq 1) {
         $Port = [string]$all[0]
-        Write-Host "[auto] 检测到串口: $Port" -ForegroundColor DarkGray
-    } else {
-        Write-Host "检测到 $($all.Count) 个串口，请选择:" -ForegroundColor Yellow
+        Write-Host "[auto] detected port: $Port" -ForegroundColor DarkGray
+    }
+    else {
+        Write-Host "[select] $($all.Count) ports found:" -ForegroundColor Yellow
         for ($i = 0; $i -lt $all.Count; $i++) {
             Write-Host ("  [{0}] {1}" -f $i, [string]$all[$i])
         }
-        Write-Host "  （不确定是哪个：拔掉板子再运行一次，消失的那个就是）" -ForegroundColor DarkGray
-        $sel = Read-Host "输入序号（直接回车选 0）"
+        Write-Host "  (unsure which one? unplug the board and run again - the missing one was it)" -ForegroundColor DarkGray
+        $sel = Read-Host "Enter index (press Enter for 0)"
         if ([string]::IsNullOrWhiteSpace($sel)) { $sel = "0" }
         $idx = 0
         if (-not [int]::TryParse($sel, [ref]$idx) -or $idx -lt 0 -or $idx -ge $all.Count) {
-            Write-Host "[FAIL] 序号无效" -ForegroundColor Red
-            Read-Host "按 Enter 退出"
+            Write-Host "[FAIL] invalid index" -ForegroundColor Red
+            Read-Host "Press Enter to exit"
             exit 1
         }
         $Port = [string]$all[$idx]
     }
 
     if ([string]::IsNullOrWhiteSpace($Port)) {
-        Write-Host "[FAIL] 端口名为空，请用 -Port COMx 手动指定。" -ForegroundColor Red
-        Read-Host "按 Enter 退出"
+        Write-Host "[FAIL] empty port name, specify manually with -Port COMx" -ForegroundColor Red
+        Read-Host "Press Enter to exit"
         exit 1
     }
-    Write-Host "[info] 使用端口: $Port @ $Baud" -ForegroundColor DarkGray
+    Write-Host "[info] using $Port @ $Baud" -ForegroundColor DarkGray
 }
 
+# --- open port ---
 $sp = New-Object System.IO.Ports.SerialPort $Port, $Baud, "None", 8, "One"
 $sp.ReadTimeout  = 100
 $sp.WriteTimeout = 500
 
 try {
     $sp.Open()
-} catch {
-    Write-Host "[FAIL] $_" -ForegroundColor Red
-    Write-Host "  close browser serial page first"
-    Read-Host "Enter to exit"
+}
+catch {
+    Write-Host "[FAIL] cannot open $Port : $_" -ForegroundColor Red
+    Write-Host "       Another program is probably holding the port." -ForegroundColor Yellow
+    Write-Host "       Close Arduino Serial Monitor / web serial page / VSCode monitor." -ForegroundColor Yellow
+    Read-Host "Press Enter to exit"
     exit 1
 }
 
-# persistent decoder: keeps partial multibyte sequences between reads
+# Persistent decoder: keeps partial multibyte sequences between reads.
+# A CJK character is 3 bytes in UTF-8 and may be split across two reads;
+# Encoding.GetString() would corrupt it, Decoder keeps the remainder.
 $dec  = [System.Text.Encoding]::UTF8.GetDecoder()
 $bbuf = New-Object byte[] 4096
 $cbuf = New-Object char[] 4096
 
 Write-Host "[OK] $Port @ $Baud (UTF-8 streaming decoder)" -ForegroundColor Green
-Write-Host "Type text, press Enter. 'quit' exits." -ForegroundColor Cyan
+Write-Host "Type a message and press Enter. Type 'quit' to exit." -ForegroundColor Cyan
 
 $running = $true
 while ($running) {
@@ -86,7 +102,8 @@ while ($running) {
                     Write-Host $s -NoNewline
                 }
             }
-        } catch {
+        }
+        catch {
         }
     }
 
@@ -94,8 +111,8 @@ while ($running) {
         $line = Read-Host "You"
         if ($line -eq "quit") {
             $running = $false
-        } else {
-            # send UTF-8 bytes + LF explicitly
+        }
+        else {
             $bytes = [System.Text.Encoding]::UTF8.GetBytes($line + "`n")
             $sp.Write($bytes, 0, $bytes.Length)
         }

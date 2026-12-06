@@ -1,51 +1,58 @@
 # tools
 
-配套的 PC 端辅助工具。
+Companion PC-side utilities.
 
 ## serial-chat.ps1
 
-Windows PowerShell 串口对话工具，用于和运行 MiniMind 固件的 ESP32-S3 交互。
+Windows PowerShell serial chat client for talking to an ESP32-S3 running
+the MiniMind firmware.
 
-### 用法
+### Usage
 
-**自动检测端口（推荐）**
-
-```powershell
-powershell -ExecutionPolicy Bypass -File tools/serial-chat.ps1
-```
-
-不指定 `-Port` 时会自动扫描当前可用串口：
-
-- 只有一个 → 直接使用，并打印 `[auto] 检测到串口: COMx`
-- 有多个 → 列出序号与设备描述，让你选
-- 一个都没有 → 提示检查连线与驱动（CH340 / CP210x / 内置 USB-JTAG）
-
-**手动指定端口**
+Auto-detect the port (recommended):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools/serial-chat.ps1 -Port COM7
+.\serial-chat.ps1
 ```
 
-参数：
+Without `-Port` the script scans available serial ports:
 
-| 参数 | 默认值 | 说明 |
-|------|--------|------|
-| `-Port` | 自动检测 | 留空则自动扫描；需要固定端口时手动传值 |
-| `-Baud` | `115200` | 波特率，需与固件 `Serial.begin(115200)` 一致 |
+- exactly one -> used directly, prints `[auto] detected port: COMx`
+- several -> lists them with an index for you to choose
+- none -> prompts you to check the cable and driver (CH340 / CP210x / USB-JTAG)
 
-输入文字后回车发送，输入 `quit` 退出。
+Explicit port:
 
-> 脚本为什么不在代码里写死端口：串口号由系统和 USB 枚举顺序决定，
-> 同一块板子换台电脑、换个 USB 口都可能变。写死默认值会让别人拿到脚本后
-> 直接报错，所以这里做成运行时检测。
+```powershell
+.\serial-chat.ps1 -Port COM3
+```
 
-### 为什么需要它
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `-Port` | auto-detect | Leave empty to scan; pass a value to pin the port |
+| `-Baud` | `115200` | Must match the firmware's `Serial.begin(115200)` |
 
-固件本身可以用任意串口工具（PuTTY、minicom、Arduino 串口监视器）连接，但这个脚本解决了两个中文场景下的具体问题：
+Type a message and press Enter to send. Type `quit` to exit.
 
-**① 默认编码不是 UTF-8**
+> **Why the port is not hardcoded:** COM numbers are assigned by the OS and
+> USB enumeration order, so they change between machines and USB sockets.
+> A hardcoded default would make the script fail immediately for anyone else.
+> The port is therefore detected at runtime.
 
-PowerShell 的 `System.IO.Ports.SerialPort` 默认使用 ASCII 编码，直接写中文到串口会全部变成 `?`。脚本开头显式切换到 UTF-8：
+> **The leading `.\` matters.** Without it PowerShell searches `PATH`
+> instead of the current directory, and fails with
+> `the argument 'serial-chat.ps1' does not exist`.
+
+### Why this tool exists
+
+The firmware works with any serial terminal (PuTTY, minicom, Arduino Serial
+Monitor), but this script solves two specific problems that show up with CJK text:
+
+**1. The default encoding is not UTF-8**
+
+PowerShell's `System.IO.Ports.SerialPort` defaults to ASCII, so writing
+Chinese to the port turns every character into `?`. The script switches to
+UTF-8 explicitly:
 
 ```powershell
 chcp 65001 > $null
@@ -53,11 +60,14 @@ chcp 65001 > $null
 [Console]::InputEncoding  = [System.Text.Encoding]::UTF8
 ```
 
-**② 多字节字符被读取边界切断**
+**2. Multibyte characters get split across reads**
 
-串口数据是分片到达的。一个汉字的 UTF-8 编码占 3 个字节，很可能被拆成两次读取。若每次读取都独立解码，半个字符就会解码失败变成 `?`。
+Serial data arrives in fragments. A CJK character occupies 3 bytes in UTF-8
+and may be split across two reads. Decoding each read independently corrupts
+the half character into `?`.
 
-脚本使用**持久化的 Decoder**，把不完整的多字节序列保留到下次读取：
+The script uses a **persistent Decoder** that carries the incomplete sequence
+over to the next read:
 
 ```powershell
 $dec = [System.Text.Encoding]::UTF8.GetDecoder()
@@ -65,17 +75,22 @@ $dec = [System.Text.Encoding]::UTF8.GetDecoder()
 $cn = $dec.GetChars($bbuf, 0, $n, $cbuf, 0)
 ```
 
-这是 `Decoder` 与 `Encoding.GetString()` 的关键区别——前者维护跨调用的状态，后者每次都从头解析。
+This is the key difference between `Decoder` and `Encoding.GetString()` —
+the former keeps state across calls, the latter parses from scratch every time.
 
-### 与固件的对应关系
+### Correspondence in the firmware
 
-固件侧有同样的处理，在 `minimind_esp32.ino` 的 `feed_utf8()` / `u8_seq_len()` 中：
-token 边界可能切断多字节汉字，因此固件累积字节、只发出完整的 UTF-8 序列。
+The firmware side does the same thing in `feed_utf8()` / `u8_seq_len()` in
+`minimind_esp32.ino`: token boundaries can split a multibyte character, so the
+firmware accumulates bytes and only emits complete UTF-8 sequences.
 
-两端各自处理自己这一侧的边界问题，缺一不可。
+Each side handles the boundary problem on its own end; both are required.
 
-### 已知限制
+### Known limitations
 
-- 仅支持 Windows（依赖 `System.IO.Ports.SerialPort` 与 PowerShell）
-- 需先关闭其他占用该串口的程序（Arduino 串口监视器、网页版串口工具等），否则 `Open()` 失败
-- 不是流式交互界面：输入是基于行缓冲的，发送后等待固件完整回复
+- Windows only (depends on `System.IO.Ports.SerialPort` and PowerShell)
+- Any other program holding the port must be closed first
+  (Arduino Serial Monitor, web-based serial tool, VSCode monitor), otherwise
+  `Open()` fails
+- Not a streaming console: input is line-buffered, so you send a message and
+  wait for the full reply
