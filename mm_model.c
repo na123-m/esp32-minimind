@@ -10,6 +10,7 @@
 #include "mm_model.h"
 #include "mm_backend.h"
 #include "mm_pie.h"
+#include "mm_prefetch.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -356,6 +357,10 @@ static int      g_embed_M = 0, g_embed_packed = 0, g_embed_scrow = 0;
 static int      g_embed_hits = 0, g_embed_miss = 0;
 static uint32_t g_flash_rows = 0;      // 实际从 Flash 读的行数
 
+// 双核预读上下文（v35）。未初始化或 PC 同步模式下行为与单核一致。
+static mm_pf_ctx  g_pf;
+static int        g_pf_ready = 0;
+
 // 查缓存槽; 命中返回槽指针, 否则 NULL
 static mm_cache_slot *cache_lookup(int t_idx) {
     for (int i = 0; i < g_cslot_used; i++)
@@ -556,27 +561,76 @@ static int matvec_int4(int t_idx, const float *x, float *y, int M, int N) {
     int rows_per_batch = (int)(g_batch_cap / (size_t)n_packed);
     int sc_limit = (int)((g_batch_cap / 8) / (size_t)sc_row_bytes);
     if (sc_limit < rows_per_batch) rows_per_batch = sc_limit;
+
+    // 预读槽容量约束：每批的权重与 scales 都必须放进一个槽。
+    // 历史上这里漏了这条，导致 batch 可达 512KB 而槽只有 48KB → 越界写 → segfault。
+    {
+        int w_limit = (int)(MMPF_SLOT_BYTES / (size_t)n_packed);
+        int s_limit = (int)((MMPF_SLOT_BYTES / 8) / (size_t)sc_row_bytes);
+        if (w_limit < rows_per_batch) rows_per_batch = w_limit;
+        if (s_limit < rows_per_batch) rows_per_batch = s_limit;
+    }
+
     if (rows_per_batch < 1) rows_per_batch = 1;
-    if (rows_per_batch > M) rows_per_batch = M;   // 一次读完整个矩阵
+    if (rows_per_batch > M) rows_per_batch = M;   // 一批不超过整个矩阵
+
+    // ---- 双核流水线取数 ----
+    // Core0 读第 n+1 批的同时，Core1 计算第 n 批。
+    // 命中 PSRAM 缓存时无需预读，直接指针访问。
+    mm_cache_slot *cs_all = cache_lookup(t_idx);
+    const int use_pf = (g_pf_ready && !cs_all) && (g_wm && g_sm);
+    mm_pf_slot *cur_slot = NULL;
+
+    // 提交首批
+    if (use_pf) {
+        int cnt0 = M < rows_per_batch ? M : rows_per_batch;
+        cur_slot = mmpf_submit(&g_pf,
+                    g_wm + t->offset,
+                    g_sm + t->sc_offset,
+                    (uint32_t)((size_t)cnt0 * n_packed),
+                    (uint32_t)((size_t)cnt0 * sc_row_bytes));
+    }
 
     for (int base = 0; base < M; base += rows_per_batch) {
         int cnt = M - base;
         if (cnt > rows_per_batch) cnt = rows_per_batch;
 
         const uint8_t *batch_w, *batch_s;
+        mm_pf_slot *next_slot = NULL;
+
         mm_cache_slot *cs = cache_lookup(t_idx);
         if (cs) {
             // 命中缓存: 直接指向 PSRAM, 零拷贝
             batch_w = cs->w  + (size_t)base * n_packed;
             batch_s = cs->sc + (size_t)base * sc_row_bytes;
             g_embed_hits++;
+        } else if (use_pf) {
+            // ---- 先把下一批交给 Core0，再等当前批 ----
+            int nbase = base + rows_per_batch;
+            if (nbase < M) {
+                int ncnt = M - nbase;
+                if (ncnt > rows_per_batch) ncnt = rows_per_batch;
+                next_slot = mmpf_submit(&g_pf,
+                    g_wm + t->offset + (size_t)nbase * n_packed,
+                    g_sm + t->sc_offset + (size_t)nbase * sc_row_bytes,
+                    (uint32_t)((size_t)ncnt * n_packed),
+                    (uint32_t)((size_t)ncnt * sc_row_bytes));
+            }
+            // 等当前批（Core0 此刻正在读 next_slot）
+            mmpf_wait(&g_pf, cur_slot);
+            batch_w = cur_slot->w;
+            batch_s = cur_slot->s;
+            cur_slot = next_slot;
+            g_embed_miss++;
+            g_flash_rows += cnt;
+            g_read_bytes += (uint64_t)cnt * n_packed;
         } else if (g_wm && g_sm) {
-            // mmap 快路径: 直接指针访问, 走 Flash cache
+            // mmap 快路径（未启用预读时的回退）
             batch_w = g_wm + t->offset + (size_t)base * n_packed;
             batch_s = g_sm + t->sc_offset + (size_t)base * sc_row_bytes;
             g_embed_miss++;
             g_flash_rows += cnt;
-            g_read_bytes += (uint64_t)cnt * n_packed;   // 统计口径保持一致
+            g_read_bytes += (uint64_t)cnt * n_packed;
         } else {
             // 慢路径: esp_partition_read
             uint64_t w_off = t->offset + (uint64_t)base * n_packed;
@@ -604,7 +658,9 @@ static int matvec_int4(int t_idx, const float *x, float *y, int M, int N) {
             // 整数路径: int4 权重 x int8 激活, 全程 int32 累加
             if (use_int) {
                 const uint64_t sc_base = t->sc_offset / 2;
-                const float *sc_row = g_sc_f32 + sc_base + (size_t)r * ng;
+                // 注意: r 是批内行号，全局行号是 base + r。
+                // 原实现用 r，只有在"整批 = 整个矩阵"时才碰巧正确。
+                const float *sc_row = g_sc_f32 + sc_base + (size_t)(base + r) * ng;
                 const int bytes_per_group = gs / 2;
                 float acc = 0;
                 for (int g = 0; g < ng; g++) {
@@ -621,7 +677,9 @@ static int matvec_int4(int t_idx, const float *x, float *y, int M, int N) {
             // gs=64 时, 512 次 float 乘法降到 8 次
             if (g_sc_f32 && sb == 2 && (gs % 2 == 0) && (n_packed % (gs / 2) == 0)) {
                 const uint64_t sc_base = t->sc_offset / 2;
-                const float *sc_row = g_sc_f32 + sc_base + (size_t)r * ng;
+                // 注意: r 是批内行号，全局行号是 base + r。
+                // 原实现用 r，只有在"整批 = 整个矩阵"时才碰巧正确。
+                const float *sc_row = g_sc_f32 + sc_base + (size_t)(base + r) * ng;
                 const int bytes_per_group = gs / 2;      // 每组的打包字节数
                 float acc = 0;
                 int pos = 0;                              // 元素下标
@@ -654,8 +712,8 @@ static int matvec_int4(int t_idx, const float *x, float *y, int M, int N) {
                     if (lo >= 8) lo -= 16;
                     if (hi >= 8) hi -= 16;
                     int i0 = 2 * k, i1 = 2 * k + 1;
-                    size_t g0 = (size_t)r * ng + (i0 / gs);
-                    size_t g1 = (size_t)r * ng + (i1 / gs);
+                    size_t g0 = (size_t)(base + r) * ng + (i0 / gs);
+                    size_t g1 = (size_t)(base + r) * ng + (i1 / gs);
                     g_batch_row[i0] = (float)lo * g_sc_f32[sc_base + g0];
                     g_batch_row[i1] = (float)hi * g_sc_f32[sc_base + g1];
                 }
@@ -852,6 +910,10 @@ int mm_model_init(mm_ctx *ctx, const char *wpath, const char *spath) {
     }
     mmb_log("[init] cached %d tensors\n", g_cslot_used);
 
+    mmb_log("[init] starting prefetch pipeline...\n");
+    if (mmpf_init(&g_pf) == 0) { g_pf_ready = 1; }
+    else mmb_log("[init] prefetch init failed, single-core mode\n");
+
     mmb_log("[init] building RoPE tables...\n");
     build_rope_tables();
     mmb_log("[init] init complete\n");
@@ -859,6 +921,7 @@ int mm_model_init(mm_ctx *ctx, const char *wpath, const char *spath) {
 }
 
 void mm_model_free(mm_ctx *ctx) {
+    if (g_pf_ready) { mmpf_deinit(&g_pf); g_pf_ready = 0; }
     if (ctx->logits) { mmb_free(ctx->logits); ctx->logits = NULL; }
     if (g_sc_f32) { mmb_free(g_sc_f32); g_sc_f32 = NULL; g_sc_f32_n = 0; }
     if (g_batch_bytes) { mmb_free(g_batch_bytes); g_batch_bytes = NULL; }
